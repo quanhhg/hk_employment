@@ -2,7 +2,13 @@
 
 How do economic contribution and employment compare across Hong Kong's four key industries? How has the workforce of finance and related business services changed, and how accurately can eight quarters of employment be projected?
 
-[Read the full project report (PDF, 9 pages)](reports/hk_employment_report.pdf)
+## Key findings
+
+- **Industry performance.** From 2021 to 2024, nominal value added in Hong Kong's financial services industry rose **39.9%** while employment fell **4.5%**.
+- **Workforce composition.** In the broader survey sector covering financing, insurance, real estate, professional and business services, workers aged 40 and over accounted for **52.7%** of employment in 2008 and **63.4%** in 2025.
+- **Forecast validation.** For total employment in that broader sector, the last-value model had the lowest mean absolute error (MAE) during development. Across the eight held-out quarters from 2024Q2 to 2026Q1, its MAE was **15.56 thousand people**, compared with **10.76 thousand** for the seasonal baseline.
+
+[Read the full project report (PDF)](reports/hk_employment_report.pdf)
 
 ## Run in VS Code
 
