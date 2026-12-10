@@ -16,6 +16,8 @@ Open **PostgreSQL → Hong Kong employment** in the VS Code sidebar to run queri
 
 The workspace profile uses a private Unix socket in `.local/socket`, port `55432`, database `hk_employment` and the current owner's macOS account. The server accepts local socket connections using peer authentication. Its files and notebook logs live in `.local/`. The workspace settings match this project path and account. If you move the checkout or run it under a different account, update the profile's `server` and `user` in `.vscode/settings.json`.
 
+For DBeaver or Tableau on the same machine, start the server with `python3 scripts/project.py start` and connect to host `127.0.0.1`, port `55432`, database `hk_employment`, using the database owner's username and PostgreSQL password. TCP connections use SCRAM password authentication. On a fresh setup, open `python3 scripts/project.py sql` and use `\password` to set the current database user's password, then `\q` to exit. After changing the server's startup options, run `python3 scripts/project.py stop` followed by `python3 scripts/project.py start` to apply them.
+
 The runner uses PostgreSQL 15 or later and Python 3.10 or later with pandas, IPython and ReportLab. On this Mac it finds Postgres.app automatically. It can also use PostgreSQL on PATH or a binary directory set in `HK_PG_BIN`. The build task uses the selected VS Code Python interpreter. For a fresh Python environment, install the packages in `requirements.txt` and select that environment in VS Code. When ReportLab is available in the bundled Codex Python runtime, the runner can use it to render the report.
 
 To choose a different report destination, use `python3 scripts/project.py run --report /path/to/report.pdf`.

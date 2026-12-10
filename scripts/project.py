@@ -54,7 +54,7 @@ def start():
     if subprocess.run([*ctl, "status"], stdout=subprocess.DEVNULL).returncode != 0:
         # Quote the server argument for pg_ctl's shell, including workspace paths with spaces.
         import shlex
-        options = shlex.join(["-k", str(SOCKET), "-p", PORT, "-c", "listen_addresses=",
+        options = shlex.join(["-k", str(SOCKET), "-p", PORT, "-c", "listen_addresses=127.0.0.1",
                               "-c", "unix_socket_permissions=0700"])
         subprocess.run([*ctl, "-l", str(STATE / "postgres.log"), "-o", options, "-w", "start"],
                        check=True)
@@ -128,7 +128,7 @@ def main():
             subprocess.run([interpreter, ROOT / "scripts/report.py", args.report.resolve()],
                            cwd=ROOT, check=True)
         elif args.action == "start":
-            print(f"Database {DATABASE}, socket {SOCKET}, port {PORT}")
+            print(f"Database {DATABASE}, TCP 127.0.0.1:{PORT}, socket {SOCKET}")
     if args.action == "sql":
         os.execv(psql()[0], psql())
 
