@@ -3,11 +3,14 @@
 import argparse
 import contextlib
 import fcntl
+import hashlib
+import json
 import os
 from pathlib import Path
 import shutil
 import subprocess
 import sys
+from tempfile import TemporaryDirectory
 
 ROOT = Path(__file__).resolve().parents[1]
 STATE = ROOT / ".local"
@@ -18,6 +21,28 @@ DATABASE = "hk_employment"
 REPORT = Path.home() / "Documents/Document/personal project/hk_employment/hk_employment_report.pdf"
 POSTGRES_APP = Path("/Applications/Postgres.app/Contents/Versions/latest/bin")
 APP_PYTHON = Path.home() / ".cache/codex-runtimes/codex-primary-runtime/dependencies/python/bin/python3"
+TABLES = {"655-82101": "key_industries", "210-06306": "workforce_demographics"}
+
+
+def read_sources():
+    """Read only the two extracts and their matching codebooks."""
+    raw = ROOT / "data/raw"
+    return {table: ((raw / f"Table {table}.csv").read_bytes(),
+                    (raw / f"Table_meta {table}.csv").read_bytes()) for table in TABLES}
+
+
+def read_processed(root=ROOT):
+    return {table: (root / f"data/processed/{name}_clean.csv").read_bytes()
+            for table, name in TABLES.items()}
+
+
+def fingerprints(sources, processed):
+    """Use the same six SHA-256 values at load time and before publishing."""
+    return [{"table_id": table, "source_file": f"Table {table}.csv",
+             "source_hash": hashlib.sha256(raw).hexdigest(),
+             "metadata_hash": hashlib.sha256(metadata).hexdigest(),
+             "processed_hash": hashlib.sha256(processed[table]).hexdigest()}
+            for table, (raw, metadata) in sorted(sources.items())]
 
 
 def pg_tool(name):
@@ -43,7 +68,6 @@ def start():
     SOCKET.mkdir(mode=0o700, exist_ok=True)
     if not (CLUSTER / "PG_VERSION").exists():
         # Install a successfully initialized cluster as one directory.
-        from tempfile import TemporaryDirectory
         with TemporaryDirectory(dir=STATE, prefix="init-") as staging:
             candidate = Path(staging) / "postgres"
             subprocess.run([pg_tool("initdb"), "-D", candidate, "--encoding=UTF8", "--locale=C",
@@ -65,14 +89,15 @@ def start():
         subprocess.run([*psql("postgres"), "-c", "CREATE DATABASE hk_employment"], check=True)
 
 
-def clean():
+def clean(notebook_dir):
     # A fresh IPython process per notebook supports display() and propagates cell failures.
-    for name in ("key_industries_cleaning", "workforce_demographics_cleaning"):
+    for dataset in TABLES.values():
+        name = f"{dataset}_cleaning"
         log = STATE / f"{name}.log"
         print(f"Running {name}.ipynb", flush=True)
         with log.open("w") as stream:
             result = subprocess.run([sys.executable, __file__, "_notebook", name],
-                                    cwd=ROOT / "notebook", stdout=stream, stderr=subprocess.STDOUT)
+                                    cwd=notebook_dir, stdout=stream, stderr=subprocess.STDOUT)
         if result.returncode:
             print(log.read_text()[-3600:], file=sys.stderr)
             raise RuntimeError(f"Cleaning failed. See {log}")
@@ -80,13 +105,40 @@ def clean():
 
 def execute_notebook(name):
     from IPython.core.interactiveshell import InteractiveShell
-    import json
     shell = InteractiveShell.instance()
-    cells = json.loads(Path(f"{name}.ipynb").read_text())["cells"]
+    cells = json.loads((ROOT / "notebook" / f"{name}.ipynb").read_text())["cells"]
     for index, cell in enumerate(cells, 1):
         if cell["cell_type"] == "code":
             print(f"Cell {index}", flush=True)
             shell.run_cell("".join(cell["source"])).raise_error()
+
+
+def refresh():
+    # Run the original cells against one fixed copy of the two source pairs.
+    # Relative notebook paths work identically in the staging directory.
+    sources = read_sources()
+    with TemporaryDirectory(dir=STATE, prefix="load-") as folder:
+        staging = Path(folder)
+        raw = staging / "data/raw"
+        raw.mkdir(parents=True)
+        (staging / "notebook").mkdir()
+        for table, (data, metadata) in sources.items():
+            (raw / f"Table {table}.csv").write_bytes(data)
+            (raw / f"Table_meta {table}.csv").write_bytes(metadata)
+        clean(staging / "notebook")
+        if sources != read_sources():
+            raise RuntimeError("Source files changed during cleaning. Run the project again.")
+
+        # The hashes and the database load use the very same staged files.
+        release = fingerprints(sources, read_processed(staging))
+        subprocess.run([*psql(), "--single-transaction", "-v", "release_json=" + json.dumps(release),
+                        "-f", ROOT / "sql/refresh.sql"], cwd=staging, check=True)
+        # Keep both prior exports if either notebook or any SQL check failed.
+        output = ROOT / "data/processed"
+        output.mkdir(parents=True, exist_ok=True)
+        for name in TABLES.values():
+            csv_name = f"{name}_clean.csv"
+            (staging / "data/processed" / csv_name).replace(output / csv_name)
 
 
 def report_python():
@@ -122,9 +174,7 @@ def main():
         start()
         if args.action == "run":
             interpreter = report_python()
-            clean()
-            subprocess.run([*psql(), "--single-transaction", "-f", "sql/refresh.sql"],
-                           cwd=ROOT, check=True)
+            refresh()
             subprocess.run([interpreter, ROOT / "scripts/report.py", args.report.resolve()],
                            cwd=ROOT, check=True)
         elif args.action == "start":

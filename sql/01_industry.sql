@@ -45,6 +45,17 @@ SELECT e.industry_code, e.industry_name, e.industry_level, e.parent_industry_cod
             WHEN e.va_hkd_m > s.va_hkd_m AND e.employment > s.employment THEN 'VA and jobs up'
             WHEN e.va_hkd_m > s.va_hkd_m THEN 'VA up, jobs down'
             WHEN e.employment > s.employment THEN 'VA down, jobs up'
-            ELSE 'VA and jobs down' END AS historical_momentum
+            ELSE 'VA and jobs down' END AS historical_momentum,
+       -- A recovery in the final year can coexist with a loss over the full period.
+       e.year - 1 AS recent_start_year,
+       e.va_yoy_pct AS recent_va_yoy_pct,
+       e.employment_yoy_pct AS recent_employment_yoy_pct,
+       e.va_per_worker_yoy_pct AS recent_va_per_worker_yoy_pct,
+       CASE WHEN e.va_yoy_pct IS NULL OR e.employment_yoy_pct IS NULL THEN 'Insufficient observations'
+            WHEN e.va_yoy_pct = 0 OR e.employment_yoy_pct = 0 THEN 'At least one measure flat'
+            WHEN e.va_yoy_pct > 0 AND e.employment_yoy_pct > 0 THEN 'VA and jobs up'
+            WHEN e.va_yoy_pct > 0 THEN 'VA up, jobs down'
+            WHEN e.employment_yoy_pct > 0 THEN 'VA down, jobs up'
+            ELSE 'VA and jobs down' END AS recent_momentum
 FROM bounds b JOIN hk.industry_year s ON s.year = b.first_year
 JOIN hk.industry_year e ON e.industry_code = s.industry_code AND e.year = b.last_year;
