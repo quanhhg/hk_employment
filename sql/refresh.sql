@@ -7,3 +7,4 @@ SET LOCAL search_path = hk, pg_catalog;
 \ir 02_workforce.sql
 \ir 03_outlook.sql
 \ir 04_checks.sql
+\ir 05_forecast_release.sql

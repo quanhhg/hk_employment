@@ -28,6 +28,8 @@ def read_results():
         "release": """SELECT r.table_id, r.source_file, r.source_hash, r.metadata_hash, r.processed_hash
                       FROM hk.data_release r JOIN hk.observation_digest d USING (table_id, loaded_hash, row_count)
                       ORDER BY r.table_id""",
+        "forecast_release": "SELECT * FROM hk.forecast_release ORDER BY result_name",
+        "forecast_digest": "SELECT * FROM hk.forecast_digest ORDER BY result_name",
         "change": "SELECT * FROM hk.industry_change WHERE industry_level IN ('main','subindustry') ORDER BY industry_code",
         "trading": """SELECT year, va_hkd_m, employment FROM hk.industry_year
                       WHERE industry_code = 'ind_KEY_IND_3' ORDER BY year""",
@@ -66,6 +68,8 @@ def read_results():
     sources = read_sources()
     if results["release"] != fingerprints(sources, read_processed()):
         raise RuntimeError("Files and database do not match a verified release. Run python3 scripts/project.py run.")
+    if not results["forecast_release"] or results["forecast_release"] != results["forecast_digest"]:
+        raise RuntimeError("Forecast results do not match the verified release. Run python3 scripts/project.py run.")
     # Decode the verified bytes once. Reopening the CSV later could mix releases.
     raw = sources["210-06306"][0].decode("utf-8-sig")
     results["workforce_source"] = list(csv.DictReader(io.StringIO(raw, newline="")))
@@ -225,11 +229,13 @@ def overview(p, d):
     finance = change["ind_KEY_IND_1"]
     common = d["common"]
     total_choice = next(r for r in d["choice"] if r["axis"] == "total")
+    mean4_test = next(r for r in d["scores"] if
+                     (r["phase"], r["axis"], r["model"]) == ("holdout", "total", "mean4"))
     whole = next(r for r in d["people"] if r["span"] == "full history" and
                  r["sex_group"] == "BOTH_SEXES" and r["age_group"] == "40_and_over")
     future = [r for r in d["total"] if r["phase"] == "outlook"]
     p.start("Project overview", "Hong Kong's Key Industries",
-            "Economic contribution, employment efficiency and workforce transformation. "
+            "Economic contribution, nominal value added per worker and workforce composition. "
             "An eight-quarter outlook for finance and related business services follows the historical analysis.")
     p.heading("Key findings")
     p.para(f"<b>Industry performance.</b> Financial services generated HK&#36;{num(finance['va_hkd_m']/1000)} billion in "
@@ -244,8 +250,12 @@ def overview(p, d):
     p.para(f"<b>Forecast validation.</b> The {MODELS[total_choice['model']].lower()} model had the lowest "
            "development mean absolute error (MAE) for total employment. Across the eight held-out quarters, "
            f"its MAE was {num(total_choice['holdout_mae_k'], 2)} thousand people, compared with "
-           f"{num(total_choice['seasonal_holdout_mae_k'], 2)} thousand for the seasonal baseline. From "
-           f"{future[0]['origin_id']}, it projects {num(future[-1]['point_k'])} thousand in {future[-1]['period_id']}.")
+           f"{num(total_choice['seasonal_holdout_mae_k'], 2)} thousand for the seasonal baseline and "
+           f"{num(mean4_test['mae_k'], 2)} thousand for the four-quarter mean.")
+    p.heading("Implications for planning")
+    p.para("Use the ageing trend to frame a review of roles and succession plans, supported by employer-level data. "
+           "Use the seasonal baseline as a monitoring reference. Evaluate any new selection rule on fresh quarters "
+           "before relying on it for staffing. The published flat path is a scenario from the development-selected model.")
     p.heading("How the two sources connect")
     p.para("Table 655-82101 describes the four key industries. Financial services combines banking, insurance "
            "and other finance. Table 210-06306 groups financing, insurance, real estate, professional and "
@@ -255,19 +265,15 @@ def overview(p, d):
             [[r["year"],num(r["financial_va_hkd_m"]/1000),num(r["financial_jobs"]/1000),
               num(r["professional_support_jobs"]/1000),num(r["broad_sector_employed_k"])] for r in common],
             [47,98,105,125,120])
-    p.note("The first three measures are from Table 655. The last is from Table 210. Adding the counts across tables would double-count overlapping activities. All forecasts refer to the broad survey sector.")
+    p.note(f"The first three measures come from Table 655. The last comes from Table 210. These scopes overlap. "
+           f"All forecasts use the broader sector and an outlook cutoff of {future[0]['origin_id']}.")
     common40 = next(r for r in d["people"] if r["span"] == "shared years" and
                     r["age_group"] == "40_and_over" and r["sex_group"] == "BOTH_SEXES")
     p.para(f"Across {common40['first_year']}-{common40['last_year']}, nominal VA per worker in financial services "
            f"changed by {num(finance['va_per_worker_growth_pct'],1,True)}%. Across the same years, the share of "
            f"workers aged 40+ changed by {num(common40['share_change_pp'],1,True)} pp in the broader survey sector.")
-    p.note("The outlook extends historical employment patterns. Changes in policy, migration, prices or the "
-           "economy can shift employment. Explaining the causes of demographic change requires evidence "
-           "beyond these two datasets.")
-    p.heading("Reading the report")
-    p.para("Pages 2-3 cover cleaning. Pages 4-5 compare industries and pages 6-7 examine the workforce. "
-           "Pages 8-11 cover model selection, sensitivity, test errors and the outlook. Pages 12-14 explain "
-           "the data release, DBeaver setup and SQL checks for the three findings.")
+    p.note("Pages 2-5 compare industries and workforce composition. Pages 6-10 cover validation, "
+           "sensitivity and the outlook. Pages 11-16 document preparation, reproducibility and verification.")
 
 
 def cleaning(p, d):
@@ -354,7 +360,7 @@ def industries(p, d):
     p.start("Part 1 / Industry performance", "Economic contribution and jobs",
             "The SQL view pairs the four published measures into one row per industry code and year. "
             f"Compare only the four rows tagged main in each year from {start} to {end}.")
-    p.heading(f"Size and employment efficiency in {end}")
+    p.heading(f"Size and nominal value added per worker in {end}")
     p.table(["Industry","VA, HK$bn","GDP share, %","Jobs, '000","Job share, %","HK$m per worker","Share ratio"],
             [[label,num(r["va_hkd_m"]/1000),num(r["gdp_share_pct"]),num(r["employment"]/1000),
               num(r["employment_share_pct"]),num(r["va_per_worker_hkd"]/1e6,2),num(r["gdp_to_employment_share"],2)]
@@ -650,7 +656,7 @@ def forecasts(p, d):
     better_on_test = [label.lower() for model, label in MODELS.items()
                       if scores["holdout","total",model]["mae_k"] < chosen["total"]["holdout_mae_k"]]
     p.para(f"The lowest development MAE selects <b>{MODELS[chosen['total']['model']].lower()}</b>. "
-           "Keeping that choice fixed preserves the holdout as an independent test. "
+           "The model choice is fixed before scoring the eight-quarter holdout path. "
            + (f"<b>{' and '.join(better_on_test).capitalize()}</b> achieved lower holdout error."
               if better_on_test else "Compare its error with the seasonal reference to judge the outlook."))
     p.heading("Test the demographic breakdown as it will be published")
@@ -665,6 +671,7 @@ def forecasts(p, d):
     p.note("The demographic benchmark repeats each group's raw same-quarter count. A breakdown whose pooled holdout error exceeds that benchmark is published as a conditional scenario. Individual groups may perform differently from their pooled result.")
 
     diagnostics(p, d)
+    holdout_sensitivity(p, test)
     end = outlook[-1]
     coverage = sum(r["lower80_k"] <= r["actual_k"] <= r["upper80_k"] for r in test)
     p.start("Part 3 / Integrated outlook", "Eight quarters from the cutoff",
@@ -714,10 +721,10 @@ def reproduce(p, d):
              ["3. Compare industries","sql/01_industry.sql","Compare cumulative growth and recent momentum within each industry level."],
              ["4. Describe the workforce","sql/02_workforce.sql","Separate frequencies, define internal shares, identify turning points and compare annual endpoints."],
              ["5. Test and project","sql/03_outlook.sql","Check rankings, reconcile groups, score each series and measure uncertainty."],
-             ["6. Verify and report","sql/04_checks.sql and scripts/report.py","Check periods, forecasts and totals. Read a committed database snapshot to build the PDF."]],
+             ["6. Verify and report","sql/04_checks.sql, sql/05_forecast_release.sql and scripts/report.py","Check periods and totals, record forecast hashes, then verify the snapshot before building the PDF."]],
             [91,189,215],left_cols=(0,1,2),size=9)
     p.para("The runner stages the source files and hashes all six CSVs. The refresh takes a "
-           "transaction lock, loads the staged bytes and runs 00_load.sql through 04_checks.sql. Any SQL error "
+           "transaction lock, loads the staged bytes and runs 00_load.sql through 05_forecast_release.sql. Any SQL error "
            "rolls back the refresh. Clean exports are replaced after SQL succeeds. A failed report build leaves the previous PDF in place.")
     p.heading("Source extracts and codebooks")
     for table, label in [("655-82101","Value added and employment in respect of the Four Key Industries"),
@@ -771,6 +778,26 @@ def dbeaver(p, d):
            "COMMIT;")
 
 
+def forecast_release(p, d):
+    p.start("Implementation / Forecast release", "Verify the forecast results",
+            "The refresh records a SHA-256 fingerprint for each forecast result after validation. "
+            "Report generation compares those fingerprints with the results it reads.")
+    rows = d["forecast_release"]
+    p.table(["Result", "Rows", "Result SHA-256 prefix"],
+            [[r["result_name"], r["row_count"], r["result_hash"][:16]] for r in rows],
+            [240, 65, 200])
+    p.note(f"Linked source release SHA-256 prefix: {rows[0]['input_release_hash'][:16]}. "
+           "The linked release covers the two raw CSVs, their codebooks, both clean exports and the loaded observations.")
+    p.heading("Read the recorded fingerprints")
+    p.code("SELECT result_name, row_count, result_hash, input_release_hash\n"
+           "FROM hk.forecast_release\n"
+           "ORDER BY result_name;")
+    p.para("This query shows the full fingerprints. hk.forecast_digest recomputes them from current results. "
+           "The report compares both sets in a single read-only snapshot before publication.")
+    p.note("A SQL-only refresh with changed inputs clears the verified release. Run the full project pipeline "
+           "to record and verify a new one.")
+
+
 def verify_findings(p, d):
     annual_years = [row["year"] for row in d["trend"] if row["frequency"] == "annual"]
     first_year, last_year = min(annual_years), max(annual_years)
@@ -788,7 +815,7 @@ def verify_findings(p, d):
            "FROM hk.industry_change\n"
            "WHERE industry_code = 'ind_KEY_IND_1';")
     p.note("A positive output change alongside a negative job change raises nominal VA per worker. "
-           "Page 4 breaks down the financial services result across banking, insurance and other finance.")
+           "Page 2 breaks down the financial services result across banking, insurance and other finance.")
 
     p.heading("2. Recover both counts behind the age share")
     p.para("Use the official annual series for the broader sector in Table 210-06306. Both counts are in "
@@ -801,7 +828,7 @@ def verify_findings(p, d):
            f"  AND age_group = '40_and_over' AND year IN ({first_year}, {last_year})\n"
            "ORDER BY year;")
     p.note("The two rows give the starting and ending workforce mix. Subtracting the first percentage "
-           "from the last gives the change in percentage points reported on page 7.")
+           "from the last gives the change in percentage points reported on page 5.")
 
     p.heading("3. Check the model choice against the seasonal baseline")
     p.para("The development MAE determines which model is carried forward. The two holdout columns "
@@ -812,7 +839,45 @@ def verify_findings(p, d):
            "FROM hk.forecast_choice\n"
            "WHERE axis = 'total';")
     p.note("Each error is an average absolute miss in thousands of employed people. A smaller value "
-           "means a closer forecast. Page 8 shows the development and holdout scores for all four candidates.")
+           "means a closer forecast. Page 6 shows the scores for all four candidates.")
+
+
+def holdout_sensitivity(p, test):
+    rows = []
+    for q in test:
+        actual, last, seasonal = q["actual_k"], q["point_k"], q["seasonal_reference_k"]
+        rows.append((q["period_id"], actual, last, seasonal,
+                     abs(actual - last), abs(actual - seasonal)))
+    removed = max(rows, key=lambda row: row[4])
+    retained = [row for row in rows if row is not removed]
+    averages = lambda data: [sum(row[i] for row in data) / len(data) for i in (4, 5)]
+    all_last, all_seasonal = averages(rows)
+    sub_last, sub_seasonal = averages(retained)
+    from math import isclose
+    ties = sum(isclose(row[4], row[5]) for row in rows)
+    seasonal_wins = sum(row[4] > row[5] and not isclose(row[4], row[5]) for row in rows)
+    selected_wins = len(rows) - seasonal_wins - ties
+    p.start("Part 3 / Holdout sensitivity", "Does one quarter drive the result?",
+            "Compare the selected total forecast with the seasonal reference quarter by quarter. "
+            "Both paths were fixed at the same holdout cutoff.")
+    p.table(["Quarter", "Actual", "Selected", "Seasonal",
+             "Selected absolute error", "Seasonal absolute error"],
+            [[row[0], *[num(x) for x in row[1:]]] for row in rows],
+            [87, 70, 75, 75, 99, 99])
+    p.note("All levels and errors are in thousands of people. The seasonal path repeats the "
+           "last four observations available at the cutoff.")
+    p.heading(f"Recompute both MAEs without {removed[0]}")
+    p.table(["Holdout subset", "Quarters", "Selected MAE", "Seasonal MAE"],
+            [["Full path", len(rows), num(all_last, 2), num(all_seasonal, 2)],
+             [f"Exclude {removed[0]} from both", len(retained), num(sub_last, 2), num(sub_seasonal, 2)]],
+            [190, 75, 120, 120])
+    p.para(f"The excluded quarter has the largest absolute error for the selected model. "
+           f"Across the full path, seasonal has lower error in {seasonal_wins} quarters, the selected "
+           f"model in {selected_wins}, with {ties} ties. The exclusion is a sensitivity check on the "
+           "same holdout path. Preserve the full eight-quarter score for reporting.")
+    p.note("The historical extract does not record a separate publication vintage for each cutoff. "
+           "The backtest enforces calendar cutoffs on the bundled observations. Any revisions already "
+           "incorporated into the extract can still affect historical scores.")
 
 
 def main(target):
@@ -822,12 +887,13 @@ def main(target):
         temp = Path(folder) / target.name
         report = Report(temp)
         overview(report,data)
-        cleaning(report,data)
         industries(report,data)
         momentum(report,data)
         workforce(report,data)
         forecasts(report,data)
+        cleaning(report,data)
         reproduce(report, data)
+        forecast_release(report,data)
         dbeaver(report,data)
         verify_findings(report,data)
         report.c.save()
